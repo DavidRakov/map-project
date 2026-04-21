@@ -17,7 +17,7 @@ Before you run this you need to have these installed:
 
 1. Clone the repo
    ```
-   git clone <repo-url>
+   git clone https://github.com/DavidRakov/map-project-backend.git
    ```
 
 2. Go into the project folder
