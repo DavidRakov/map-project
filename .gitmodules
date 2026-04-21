@@ -1,0 +1,8 @@
+[submodule "backend"]
+	path = backend
+	url = https://github.com/DavidRakov/map-project-backend.git
+	branch = master
+[submodule "frontend"]
+	path = frontend
+	url = https://github.com/DavidRakov/map-project-frontend.git
+	branch = main
