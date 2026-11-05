@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>איתור שכונות לפי כתובת</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <style>
+    :root {
+      --bg: #f6f7f9; --panel: #fff; --text: #1d2330; --muted: #667085;
+      --border: #dde1e7; --accent: #2563eb; --ok: #15803d; --err: #b42318;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, "Segoe UI", Arial, sans-serif; background: var(--bg); color: var(--text); }
+    header { padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border); }
+    header h1 { margin: 0; font-size: 20px; }
+    header p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+    main { display: grid; grid-template-columns: minmax(340px, 520px) 1fr; gap: 16px; padding: 16px; height: calc(100vh - 74px); }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } #map { height: 420px; } }
+    .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; overflow: auto; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+    label { font-size: 13px; color: var(--muted); display: block; margin-bottom: 4px; }
+    input[type=text], select, textarea { width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+    textarea { min-height: 90px; resize: vertical; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+    .row > div { flex: 1; min-width: 140px; }
+    button { padding: 8px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font: inherit; cursor: pointer; }
+    button.secondary { background: #fff; color: var(--accent); }
+    button:disabled { opacity: .5; cursor: default; }
+    progress { width: 100%; }
+    #status { font-size: 13px; color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border-bottom: 1px solid var(--border); padding: 6px 4px; text-align: right; vertical-align: top; }
+    th { position: sticky; top: 0; background: var(--panel); }
+    tr.clickable { cursor: pointer; }
+    tr.clickable:hover { background: #eef4ff; }
+    .nf { color: var(--err); }
+    .hood { font-weight: 600; color: var(--ok); }
+    #map { border-radius: 10px; border: 1px solid var(--border); min-height: 300px; }
+    .summary span { display: inline-block; margin: 2px; padding: 2px 8px; border-radius: 12px; font-size: 12px; color: #fff; }
+    .hint { font-size: 12px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>איתור שכונות לפי כתובת</h1>
+    <p>העלו קובץ אקסל עם כתובות (או הדביקו רשימה) — הכלי ימצא כל כתובת במפה ויחזיר את השכונה שלה.</p>
+  </header>
+  <main>
+    <section class="panel">
+      <div>
+        <label for="file">קובץ אקסל / CSV</label>
+        <input type="file" id="file" accept=".xlsx,.xls,.csv" />
+      </div>
+      <div class="row">
+        <div>
+          <label for="addrCol">עמודת כתובת</label>
+          <select id="addrCol" disabled></select>
+        </div>
+        <div>
+          <label for="cityCol">עמודת עיר (לא חובה)</label>
+          <select id="cityCol" disabled></select>
+        </div>
+      </div>
+      <div>
+        <label for="paste">או הדביקו כתובות — כתובת בכל שורה</label>
+        <textarea id="paste" placeholder="דיזנגוף 50&#10;אבן גבירול 30&#10;הרצל 10, ראשון לציון"></textarea>
+      </div>
+      <div class="row">
+        <div>
+          <label for="defaultCity">עיר ברירת מחדל (תתווסף לכתובות בלי עיר)</label>
+          <input type="text" id="defaultCity" placeholder="למשל: תל אביב" />
+        </div>
+      </div>
+      <div class="row">
+        <button id="run">חפש שכונות</button>
+        <button id="stop" class="secondary" disabled>עצור</button>
+        <button id="export" class="secondary" disabled>הורד אקסל עם תוצאות</button>
+      </div>
+      <progress id="progress" value="0" max="1" hidden></progress>
+      <div id="status"></div>
+      <div class="summary" id="summary"></div>
+      <div style="overflow:auto; min-height:0; flex:1">
+        <table id="results" hidden>
+          <thead><tr><th>#</th><th>כתובת</th><th>שכונה</th><th>עיר</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="hint">
+        החיפוש מתבצע מול OpenStreetMap (Nominatim), בקצב של כתובת אחת לשנייה לפי מדיניות השירות.
+        תוצאות נשמרות בדפדפן, כך שהרצה חוזרת על אותן כתובות מהירה.
+      </div>
+    </section>
+    <div id="map"></div>
+  </main>
+
+  <script>
+    const NOMINATIM = "https://nominatim.openstreetmap.org/search";
+    const DELAY_MS = 1100;
+    const CACHE_KEY = "addressLookupCache.v2";
+    const HOOD_FIELDS = ["neighbourhood", "quarter", "suburb", "city_district", "borough"];
+    const CITY_FIELDS = ["city", "town", "village", "municipality"];
+    const COLORS = ["#2563eb", "#dc2626", "#16a34a", "#9333ea", "#ea580c", "#0891b2", "#db2777", "#65a30d", "#7c3aed", "#ca8a04", "#0d9488", "#be123c"];
+
+    const $ = (id) => document.getElementById(id);
+    const map = L.map("map").setView([32.0853, 34.7818], 12);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    }).addTo(map);
+    const markers = L.featureGroup().addTo(map);
+
+    let sheetRows = null;   // array of objects from the uploaded file
+    let headers = [];
+    let results = [];       // [{source, query, hood, city, lat, lon, found}]
+    let stopRequested = false;
+    const hoodColors = new Map();
+
+    function loadCache() {
+      try { return JSON.parse(localStorage.getItem(CACHE_KEY)) || {}; } catch { return {}; }
+    }
+    function saveCache(cache) {
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify(cache)); } catch { /* storage unavailable */ }
+    }
+    const cache = loadCache();
+
+    function colorFor(hood) {
+      if (!hood) return "#6b7280";
+      if (!hoodColors.has(hood)) hoodColors.set(hood, COLORS[hoodColors.size % COLORS.length]);
+      return hoodColors.get(hood);
+    }
+
+    function guessColumn(names, keywords) {
+      const i = names.findIndex((h) => keywords.some((k) => String(h).toLowerCase().includes(k)));
+      return i;
+    }
+
+    function fillSelect(select, names, selectedIndex, allowNone) {
+      select.innerHTML = "";
+      if (allowNone) select.add(new Option("— ללא —", ""));
+      names.forEach((h) => select.add(new Option(h, h)));
+      select.disabled = false;
+      if (selectedIndex >= 0) select.value = names[selectedIndex];
+    }
+
+    $("file").addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      sheetRows = XLSX.utils.sheet_to_json(ws, { defval: "" });
+      headers = sheetRows.length ? Object.keys(sheetRows[0]) : [];
+      const addrIdx = guessColumn(headers, ["כתובת", "רחוב", "address", "street"]);
+      const cityIdx = guessColumn(headers, ["עיר", "ישוב", "יישוב", "city", "town"]);
+      fillSelect($("addrCol"), headers, addrIdx >= 0 ? addrIdx : 0, false);
+      fillSelect($("cityCol"), headers, cityIdx, true);
+      if (cityIdx < 0) $("cityCol").value = "";
+      $("status").textContent = `נטענו ${sheetRows.length} שורות מהגיליון "${wb.SheetNames[0]}".`;
+    });
+
+    function buildJobs() {
+      const defaultCity = $("defaultCity").value.trim();
+      const jobs = [];
+      // With a known city, use a structured search (street + city) — much more accurate than free text.
+      const makeQuery = (addr, city) => {
+        city = (city || defaultCity || "").trim();
+        if (!city || addr.includes(city)) return { q: addr };
+        return { street: addr, city };
+      };
+      if (sheetRows && sheetRows.length) {
+        const addrCol = $("addrCol").value;
+        const cityCol = $("cityCol").value;
+        sheetRows.forEach((row) => {
+          const addr = String(row[addrCol] ?? "").trim();
+          if (!addr) return;
+          jobs.push({ source: row, label: addr, query: makeQuery(addr, cityCol ? String(row[cityCol] ?? "") : "") });
+        });
+      } else {
+        $("paste").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).forEach((addr) => {
+          jobs.push({ source: { "כתובת": addr }, label: addr, query: makeQuery(addr, "") });
+        });
+      }
+      return jobs;
+    }
+
+    async function geocode(query) {
+      const key = JSON.stringify(query);
+      if (cache[key]) return { ...cache[key], cached: true };
+      const params = new URLSearchParams({
+        ...query, format: "jsonv2", addressdetails: "1",
+        "accept-language": "he", countrycodes: "il", limit: "1",
+      });
+      const res = await fetch(`${NOMINATIM}?${params}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      let out = { found: false };
+      if (data.length) {
+        const a = data[0].address || {};
+        out = {
+          found: true,
+          lat: +data[0].lat, lon: +data[0].lon,
+          hood: HOOD_FIELDS.map((f) => a[f]).find(Boolean) || "",
+          city: CITY_FIELDS.map((f) => a[f]).find(Boolean) || "",
+          display: data[0].display_name,
+        };
+      }
+      cache[key] = out;
+      saveCache(cache);
+      return out;
+    }
+
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function addResultRow(i, r) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>${i + 1}</td><td>${escapeHtml(r.label)}</td>` +
+        (r.found
+          ? `<td class="hood" style="color:${colorFor(r.hood)}">${escapeHtml(r.hood || "לא ידוע")}</td><td>${escapeHtml(r.city)}</td>`
+          : `<td class="nf" colspan="2">${escapeHtml(r.error || "לא נמצא")}</td>`);
+      if (r.found) {
+        tr.className = "clickable";
+        const m = L.circleMarker([r.lat, r.lon], {
+          radius: 7, color: "#fff", weight: 1.5, fillColor: colorFor(r.hood), fillOpacity: 0.9,
+        }).bindPopup(`<b>${escapeHtml(r.label)}</b><br>שכונה: ${escapeHtml(r.hood || "לא ידוע")}<br><small>${escapeHtml(r.display || "")}</small>`);
+        markers.addLayer(m);
+        tr.addEventListener("click", () => { map.setView([r.lat, r.lon], 16); m.openPopup(); });
+      }
+      $("results").querySelector("tbody").appendChild(tr);
+    }
+
+    function renderSummary() {
+      const counts = new Map();
+      results.filter((r) => r.found).forEach((r) => counts.set(r.hood || "לא ידוע", (counts.get(r.hood || "לא ידוע") || 0) + 1));
+      $("summary").innerHTML = [...counts.entries()].sort((a, b) => b[1] - a[1])
+        .map(([h, n]) => `<span style="background:${colorFor(h === "לא ידוע" ? "" : h)}">${escapeHtml(h)} · ${n}</span>`).join("");
+    }
+
+    $("run").addEventListener("click", async () => {
+      const jobs = buildJobs();
+      if (!jobs.length) { $("status").textContent = "לא נמצאו כתובות. העלו קובץ או הדביקו כתובות."; return; }
+      results = [];
+      markers.clearLayers();
+      $("results").querySelector("tbody").innerHTML = "";
+      $("results").hidden = false;
+      $("summary").innerHTML = "";
+      $("run").disabled = true; $("stop").disabled = false; $("export").disabled = true;
+      stopRequested = false;
+      const prog = $("progress");
+      prog.hidden = false; prog.max = jobs.length; prog.value = 0;
+
+      for (let i = 0; i < jobs.length && !stopRequested; i++) {
+        const job = jobs[i];
+        $("status").textContent = `מחפש ${i + 1} מתוך ${jobs.length}: ${job.label}`;
+        let r;
+        try {
+          const g = await geocode(job.query);
+          r = { ...job, ...g };
+          if (!g.cached) await sleep(DELAY_MS);
+        } catch (err) {
+          r = { ...job, found: false, error: `שגיאה: ${err.message}` };
+          await sleep(DELAY_MS);
+        }
+        results.push(r);
+        addResultRow(i, r);
+        renderSummary();
+        prog.value = i + 1;
+      }
+
+      const found = results.filter((r) => r.found).length;
+      $("status").textContent = `${stopRequested ? "נעצר. " : "הסתיים. "}נמצאו ${found} מתוך ${results.length} כתובות.`;
+      if (markers.getLayers().length) map.fitBounds(markers.getBounds().pad(0.1));
+      $("run").disabled = false; $("stop").disabled = true; $("export").disabled = !results.length;
+    });
+
+    $("stop").addEventListener("click", () => { stopRequested = true; });
+
+    $("export").addEventListener("click", () => {
+      const rows = results.map((r) => ({
+        ...r.source,
+        "שכונה": r.found ? (r.hood || "לא ידוע") : "לא נמצא",
+        "עיר (מהמפה)": r.city || "",
+        "כתובת שנמצאה": r.display || "",
+        "קו רוחב": r.lat ?? "",
+        "קו אורך": r.lon ?? "",
+      }));
+      const ws = XLSX.utils.json_to_sheet(rows);
+      ws["!views"] = [{ RTL: true }];
+      const wb = XLSX.utils.book_new();
+      wb.Workbook = { Views: [{ RTL: true }] };
+      XLSX.utils.book_append_sheet(wb, ws, "שכונות");
+      XLSX.writeFile(wb, "addresses_with_neighborhoods.xlsx");
+    });
+  </script>
+</body>
+</html>
